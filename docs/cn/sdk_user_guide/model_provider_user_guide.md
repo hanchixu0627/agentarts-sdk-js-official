@@ -25,3 +25,13 @@ await client.createModelProxy({
 公开方法：create/update/delete/get/listModelProvider(s)、create/update/delete/get/listModel(s)、createModelProxy、updateModelProxy、batchDisassociateModelProxies、listModelManagementQuotas。更新方法没有有效字段时会在发起请求之前抛出错误。模型代理更新目前支持 tags。
 
 返回项目现有 `RequestResult`，调用方检查 success、statusCode、data、error；本模块不引入第二套签名或流式 HTTP 实现。
+
+批量解绑同样使用 camelCase 入参，SDK 会转换每个数组元素的请求字段：
+
+```ts
+await client.batchDisassociateModelProxies([
+  { customModelProviderId: '<provider-id>', gatewayId: '<proxy-id>' },
+]);
+```
+
+委托已存在的冲突由 `IAMClient` 处理；如果该辅助方法仍抛出异常，模型客户端保留原始 `cause` 并停止创建代理。

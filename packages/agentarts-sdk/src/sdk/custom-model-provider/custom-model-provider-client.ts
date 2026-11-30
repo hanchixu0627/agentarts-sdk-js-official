@@ -67,8 +67,8 @@ export interface ModelManagementQuotaOptions {
   offset?: Nullable<number>;
 }
 export interface ModelUnbinding {
-  custom_model_provider_id: string;
-  gateway_id: string;
+  customModelProviderId: string;
+  gatewayId: string;
 }
 export interface ModelTransport {
   requestResult(method: string, path: string, body?: unknown, query?: Record<string, unknown>): Promise<RequestResult>;
@@ -163,7 +163,7 @@ export class CustomModelProviderClient extends BaseHTTPClient {
         });
       } catch (error) {
         const message=error instanceof Error?error.message:String(error);
-        if (!message.includes('409')) throw new Error(`Failed to create agency with policy. Please provide a valid agency_name parameter. Error: ${message}`,{cause:error});
+        throw new Error(`Failed to create agency with policy. Please provide a valid agency_name parameter. Error: ${message}`,{cause:error});
       }
     }
     return this.transport.requestResult('POST','/model-proxy',omitNulls({
@@ -179,7 +179,7 @@ export class CustomModelProviderClient extends BaseHTTPClient {
     return this.transport.requestResult('PUT',`/model-proxy/${encodeURIComponent(gatewayId)}`,body);
   }
   async batchDisassociateModelProxies(unbindings: ModelUnbinding[]): Promise<RequestResult> {
-    return this.transport.requestResult('POST','/model-proxy-batch-disassociate',omitNulls({unbindings}));
+    return this.transport.requestResult('POST','/model-proxy-batch-disassociate',{unbindings: unbindings.map(({customModelProviderId, gatewayId}) => ({custom_model_provider_id: customModelProviderId, gateway_id: gatewayId}))});
   }
   async listModelManagementQuotas(o: ModelManagementQuotaOptions = {}): Promise<RequestResult> {
     return this.transport.requestResult('GET','/model-management-quotas',undefined,omitNulls({custom_model_provider_id:o.customModelProviderId,limit:o.limit,offset:o.offset}));

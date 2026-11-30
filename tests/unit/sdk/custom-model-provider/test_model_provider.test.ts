@@ -30,3 +30,18 @@ test('default transport uses existing BaseHTTPClient and preserves its result',a
  const c=new CustomModelProviderClient();expect(await c.createModelProvider({name:'fixture',baseUrl:'https://example.invalid',credentialConfiguration:{}})).toBe(response);
  expect(post).toHaveBeenCalledWith('/custom-model-providers',{json:{name:'fixture',base_url:'https://example.invalid',credential_configuration:{},network_configuration:{network_mode:'public'}}});
 });
+test('batch unbinding maps camelCase entries without mutating input',async()=>{
+ const requestResult=vi.fn(async()=>new RequestResult({success:true,statusCode:201}));
+ const c=new CustomModelProviderClient({transport:{requestResult}});
+ const input=[{customModelProviderId:'provider-1',gatewayId:'proxy-1'},{customModelProviderId:'provider-2',gatewayId:'proxy-2'}];
+ const before=structuredClone(input);
+ await c.batchDisassociateModelProxies(input);
+ expect(requestResult).toHaveBeenCalledWith('POST','/model-proxy-batch-disassociate',{unbindings:[{custom_model_provider_id:'provider-1',gateway_id:'proxy-1'},{custom_model_provider_id:'provider-2',gateway_id:'proxy-2'}]});
+ expect(input).toEqual(before);
+});
+test.each(['permission denied; request-id=req409abc','unhandled conflict 409'])('IAM helper failure stops model creation: %s',async(message)=>{
+ const cause=new Error(message);const requestResult=vi.fn();
+ const c=new CustomModelProviderClient({transport:{requestResult},iam:{createAgencyWithPolicy:async()=>{throw cause;}}});
+ await expect(c.createModelProxy({customModelProviderId:'p'})).rejects.toMatchObject({message:expect.stringContaining('Failed to create agency with policy'),cause});
+ expect(requestResult).not.toHaveBeenCalled();
+});
