@@ -21,3 +21,10 @@ Implementation decisions: FileProtocolStorage.scan(scope, {after, limit, maxScan
 - Retention, cross-process access and corrupt-record salvage are outside scope. Scan fails closed on malformed records; ordinary writes and list retain their prior limits. Explicit finite maintenance budgets may need increasing for existing larger directories/records.
 
 - Independent review: no must-fix correctness/security findings; clarified that list CAPACITY is specifically record-count overflow.
+
+## PR #33 review follow-up (2026-12-10)
+
+- Enforce the decoded value's JSON UTF-8 byte limit separately from the envelope allowance. Shared ordinary reads now enforce the same value budget; callers recovering larger existing values must explicitly use the maintenance budget.
+- Added plaintext/encrypted exact-boundary regressions (1/101 bytes reject a 102-byte value without deleting it; 102 bytes succeeds), including multibyte text, plus reduced ordinary-read budget recovery. All three new tests failed before the fix and passed afterward.
+- Windows symlink test skips only when creating the link fails with EPERM/EACCES on win32; all other failures propagate. No Windows-host validation claimed.
+- Final validation: 92 files, 2943 tests passed, 1 existing skipped; all workspace builds and typecheck passed. Public built-entry plaintext/encrypted recovery closure and exact budget/deletion-preservation smoke passed. Independent delta review found no blockers.

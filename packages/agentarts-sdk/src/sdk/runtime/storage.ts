@@ -167,6 +167,8 @@ export class FileProtocolStorage implements ProtocolStorage {
       } else if (this.encryptionKey) throw new Error('Expected encrypted protocol storage');
       const record = protocolSnapshot(JSON.parse(encoded), maximum + 4096);
       if (identity(record.scope, record.key) + '.json' !== file) throw new Error('Protocol record identity mismatch');
+      // Envelope overhead must not enlarge the decoded value budget.
+      protocolSnapshot(record.value, maximum);
       return record;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;

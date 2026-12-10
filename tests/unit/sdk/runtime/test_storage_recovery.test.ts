@@ -111,7 +111,7 @@ it('serializes recovery and competing writes across instances without overbookin
   expect(await stores[0]!.list('s')).toHaveLength(1);
 });
 
-it('does not follow record symlinks during maintenance', async () => {
+it('does not follow record symlinks during maintenance', async context => {
   const root = await fixture();
   const store = new FileProtocolStorage(root);
   await store.update('s', 'a', () => 1);
@@ -120,7 +120,16 @@ it('does not follow record symlinks during maintenance', async () => {
   const target = join(root, 'outside.json');
   await writeFile(target, '{}');
   await rm(join(directory, file!));
-  await symlink(target, join(directory, file!));
+  try {
+    await symlink(target, join(directory, file!));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+      context.skip('Windows account lacks permission to create file symlinks');
+      return;
+    }
+    throw error;
+  }
   await expect(store.remove('s', 'a')).rejects.toThrow();
   await expect(store.scan('s')).rejects.toThrow();
   expect(await readdir(directory)).toEqual([file]);
@@ -157,4 +166,30 @@ it('rejects plaintext identity substitution without deleting the file', async ()
   await expect(store.remove('s', 'a')).rejects.toThrow('identity mismatch');
   await expect(store.scan('s')).rejects.toThrow('identity mismatch');
   expect(await readdir(directory)).toEqual([file]);
+});
+
+it.each([false, true])('enforces the exact JSON value budget independently of envelope allowance (encrypted=%s)', async encrypted => {
+  const root = await fixture();
+  const encryptionKey = encrypted ? new Uint8Array(32).fill(7) : undefined;
+  const store = new FileProtocolStorage(root, { encryptionKey });
+  // JSON string quotes add two bytes; the non-ASCII character occupies three UTF-8 bytes.
+  const value = '中' + 'x'.repeat(97); // exactly 102 serialized bytes
+  await store.update('s', 'a', () => value);
+  for (const maxRecordBytes of [1, 101]) {
+    await expect(store.scan('s', { maxRecordBytes })).rejects.toMatchObject({ code: 'INPUT_LIMIT' });
+    await expect(store.remove('s', 'a', { maxRecordBytes })).rejects.toMatchObject({ code: 'INPUT_LIMIT' });
+    expect(await store.get('s', 'a')).toBe(value);
+  }
+  expect((await store.scan('s', { maxRecordBytes: 102 })).records).toEqual([{ key: 'a', value }]);
+  expect(await store.remove('s', 'a', { maxRecordBytes: 102 })).toBe(true);
+});
+
+it('enforces reduced ordinary read budgets while allowing explicit maintenance recovery', async () => {
+  const root = await fixture();
+  const original = new FileProtocolStorage(root);
+  await original.update('s', 'a', () => 'x'.repeat(100));
+  const limited = new FileProtocolStorage(root, { maxRecordBytes: 1 });
+  await expect(limited.get('s', 'a')).rejects.toMatchObject({ code: 'INPUT_LIMIT' });
+  await expect(limited.update('s', 'a', () => undefined)).rejects.toMatchObject({ code: 'INPUT_LIMIT' });
+  expect(await limited.remove('s', 'a', { maxRecordBytes: 102 })).toBe(true);
 });
