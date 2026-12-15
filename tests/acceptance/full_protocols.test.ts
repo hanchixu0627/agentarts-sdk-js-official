@@ -981,3 +981,74 @@ it('does not resolve unauthenticated sessions or fall back when resolution fails
   expect(resolveSessionScope).toHaveBeenCalledWith(expect.anything(), { tenantId: 'tenant', subject: 'alice' });
   expect(execute).not.toHaveBeenCalled();
 });
+
+it('isolates live A2A tasks with identical message IDs, subscriptions and cancellation', async () => {
+  const signals = new Map<string, AbortSignal>();
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  const { url } = await a2aServer(async (_, context) => {
+    signals.set(context.task.id, context.signal);
+    await new Promise<void>(resolve => {
+      context.signal.addEventListener('abort', () => resolve(), { once: true });
+      void barrier.then(resolve);
+    });
+    return 'done';
+  }, { ...sessionOptions, runtime: new AgentArtsRuntimeApp({ maxConcurrency: 2 }) });
+  const call = (session: string, method: string, params: unknown) =>
+    post(url + '/a2a', rpc(method, params), 'alice', { [sessionHeader]: session });
+  const send = async (session: string) => (await json(await call(session, 'SendMessage', {
+    message: message('shared'), configuration: { returnImmediately: true },
+  }))).result.task.id as string;
+  try {
+    const [a, b] = await Promise.all([send('a'), send('b')]);
+    expect(a).not.toBe(b);
+    expect(await send('a')).toBe(a);
+    expect(signals.size).toBe(2);
+    for (const method of ['GetTask', 'SubscribeToTask', 'CancelTask']) {
+      expect((await json(await call('b', method, { id: a }))).error.code).toBe(-32001);
+    }
+    expect(signals.get(a)?.aborted).toBe(false);
+    const subscription = await call('a', 'SubscribeToTask', { id: a });
+    expect(subscription.headers.get('content-type')).toContain('text/event-stream');
+    expect((await json(await call('a', 'CancelTask', { id: a }))).result.status.state).toBe('TASK_STATE_CANCELED');
+    expect(await subscription.text()).toContain(a);
+    expect(signals.get(a)?.aborted).toBe(true);
+    expect(signals.get(b)?.aborted).toBe(false);
+    expect((await json(await call('b', 'GetTask', { id: b }))).result.status.state).toBe('TASK_STATE_WORKING');
+  } finally { release(); }
+});
+
+it('isolates AG-UI simultaneous runs with identical thread/run IDs and rejects same-session overlap', async () => {
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  const execute = vi.fn(async () => { await barrier; });
+  const { url } = await aguiServer(execute, undefined, sessionOptions);
+  const send = (session: string) => post(url, input('same'), 'alice', { [sessionHeader]: session });
+  const streams = [send('a'), send('b')];
+  try {
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+    expect((await send('a')).status).toBe(409);
+  } finally { release(); }
+  for (const stream of streams) expect((await frames(await stream)).at(-1).type).toBe('RUN_FINISHED');
+});
+
+it('keeps pending AG-UI interrupts and resume payloads private after restarting', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agui-interrupt-'));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const first = await aguiServer((_, context) => context.interrupt(
+    [{ id: 'approve', reason: 'approval', message: 'Continue?' }], { owner: 'a' },
+  ), new FileProtocolStorage(dir), sessionOptions);
+  const a = { [sessionHeader]: 'a' };
+  expect((await frames(await post(first.url, input('pause'), 'alice', a))).at(-1).outcome.type).toBe('interrupt');
+  await first.close();
+  const { url } = await aguiServer((_, context) => ({
+    result: { checkpoint: context.checkpoint ?? null, resume: context.resume },
+  }), new FileProtocolStorage(dir), sessionOptions);
+  const resume = [{ interruptId: 'approve', status: 'resolved', payload: true }];
+  const run = async (headers: Record<string, string>) =>
+    (await frames(await post(url, input('continue', { resume }), 'alice', headers))).at(-1).result;
+  expect(await run({ [sessionHeader]: 'b' })).toEqual({ checkpoint: null, resume: [] });
+  expect(await run({})).toEqual({ checkpoint: null, resume: [] });
+  expect((await post(url, input('missing-answer'), 'alice', a)).status).toBe(400);
+  expect(await run(a)).toEqual({ checkpoint: { owner: 'a' }, resume });
+});
